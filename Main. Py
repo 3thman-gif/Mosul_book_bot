@@ -5,8 +5,8 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ChannelPostHandler, filters, ContextTypes
 
 TOKEN = os.environ.get("TOKEN")
-MY_CHANNEL_ID = int(os.environ.get("CHANNEL_ID", "0"))
-MY_GROUP_ID = int(os.environ.get("GROUP_ID", "0"))
+MY_CHANNEL_ID = os.environ.get("CHANNEL_ID", "0")
+MY_GROUP_ID = os.environ.get("GROUP_ID", "0")
 
 app_web = Flask(__name__)
 @app_web.route('/')
