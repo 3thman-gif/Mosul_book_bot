@@ -1,0 +1,128 @@
+import json, re, os, threading
+from flask import Flask
+import fitz
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ChannelPostHandler, filters, ContextTypes
+
+TOKEN = os.environ.get("TOKEN")
+MY_CHANNEL_ID = int(os.environ.get("CHANNEL_ID", "0"))
+MY_GROUP_ID = int(os.environ.get("GROUP_ID", "0"))
+
+app_web = Flask(__name__)
+@app_web.route('/')
+def home():
+    return "البوت شغال ✅"
+def run_web():
+    app_web.run(host='0.0.0.0', port=int(os.environ.get("PORT", 8080)))
+threading.Thread(target=run_web, daemon=True).start()
+
+def classify_by_content(first_text, file_name):
+    text = (first_text + " " + file_name).lower()
+    if any(w in text for w in ["رواية", "الفصل الأول", "novel"]):
+        return "روايات"
+    if any(w in text for w in ["بحث", "المبحث الأول", "المقدمة", "الخاتمة", "تقرير"]):
+        return "بحوث"
+    if any(w in text for w in ["قانون", "مدني", "جنائي", "law"]):
+        return "كتب قانون"
+    if any(w in text for w in ["تاريخ", "فلسفة"]):
+        return "مصادر"
+    return "كتب عامة"
+
+def clean_name(file_name):
+    name = file_name.replace(".pdf", "").replace(".epub", "").replace("_", " ").replace("-", " ")
+    name = re.sub(r'^\d+\s*', '', name)
+    return name.strip()
+
+def save_book(category, name, file_id):
+    try:
+        with open("books.json", "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except:
+        data = {}
+    if category not in data:
+        data[category] = []
+    for b in data[category]:
+        if b["file_id"] == file_id:
+            return False
+    data[category].append({"name": name, "file_id": file_id})
+    with open("books.json", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    return True
+
+async def auto_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.channel_post or update.message
+    if not msg: return
+    if msg.chat_id not in [MY_CHANNEL_ID, MY_GROUP_ID]: return
+    if not msg.document: return
+    file_id = msg.document.file_id
+    file_name = msg.document.file_name or "كتاب بدون اسم"
+    first_text = ""
+    try:
+        file = await context.bot.get_file(file_id)
+        path = await file.download_to_drive(f"temp_{file_id}.pdf")
+        doc = fitz.open(path)
+        for i in range(min(2, len(doc))):
+            first_text += doc[i].get_text() + " "
+        doc.close()
+        os.remove(path)
+    except Exception as e:
+        print(e)
+    category = classify_by_content(first_text, file_name)
+    name = clean_name(file_name)
+    if save_book(category, name, file_id):
+        print(f"✅ {name} -> {category}")
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        [InlineKeyboardButton("📚 روايات", callback_data="روايات")],
+        [InlineKeyboardButton("⚖️ كتب قانون", callback_data="كتب قانون")],
+        [InlineKeyboardButton("🎓 بحوث وتقارير", callback_data="بحوث")],
+        [InlineKeyboardButton("📖 مصادر", callback_data="مصادر")],
+        [InlineKeyboardButton("📂 كتب عامة", callback_data="كتب عامة")],
+    ]
+    await update.message.reply_text("أهلا بيك بمكتبتك 📚\nاختار القسم:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def show_books(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    cat = query.data
+    try:
+        with open("books.json", "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except:
+        data = {}
+    books = data.get(cat, [])
+    if not books:
+        await query.message.reply_text(f"قسم {cat} فارغ حاليا 📚")
+        return
+    text = f"📂 {cat}:\n\n"
+    for i, b in enumerate(books, 1):
+        text += f"{i}. {b['name']}\n"
+    await query.message.reply_text(text + "\nاكتب اسم الكتاب لتحميله")
+
+async def search_or_send(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    word = update.message.text.strip()
+    try:
+        with open("books.json", "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except:
+        data = {}
+    found = []
+    for books in data.values():
+        for b in books:
+            if word in b["name"]:
+                found.append(b)
+    if found:
+        for b in found[:5]:
+            await update.message.reply_document(b["file_id"], caption=b["name"])
+    else:
+        await update.message.reply_text("ما لكيت هالكتاب 📩")
+
+app = Application.builder().token(TOKEN).build()
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CallbackQueryHandler(show_books))
+app.add_handler(ChannelPostHandler(auto_add))
+app.add_handler(MessageHandler(filters.Document.ALL & (filters.ChatType.GROUPS | filters.ChatType.CHANNEL), auto_add))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, search_or_send))
+print("البوت شغال ✅")
+app.run_polling()
